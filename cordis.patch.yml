@@ -16,6 +16,8 @@
 #   tags         粗粒度标签，参与自动挑人打分
 #   modes        可选：显式声明支持的协作模式（discuss / review-code / review-design / review-impl / test）
 #   timeoutMs    单次调用的超时；0 表示继承插件全局 timeoutMs
+#   sessionHeader 远端识别会话的请求头名（如 X-Hermes-Session-Id）；留空=无状态模式
+#   historyMode  session（只发新消息，历史由远端会话持有）/ full（每轮重发本地历史）/ 留空=自动
 #   enabled      false 可以不删除地停用
 #
 # ⚠ apiKey 是明文，且本文件会随插件一起发布：仓库里默认 apiKey 为空。
@@ -51,4 +53,9 @@
             tags: [review, code-review, design-review, implementation, test, discuss, storage, linux]
             modes: [discuss, review-code, review-design, review-impl, test]
             timeoutMs: 0
+            # 会话连续性：把 DSH 的 threadId 派生成稳定 id 经这个头回传，
+            # 远端据此复用同一个会话（实测 hermes-agent 0.21.0 支持，可客户端指定）。
+            # 留空 = 不绑定；historyMode: session = 只发新消息（历史在远端）/ full = 每轮重发历史
+            sessionHeader: X-Hermes-Session-Id
+            historyMode: session
             enabled: true

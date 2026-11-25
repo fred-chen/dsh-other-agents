@@ -17,6 +17,9 @@ import {
   parseCompletion,
   pickAgent,
   publicConfig,
+  remoteSessionIdFor,
+  freshRemoteSessionId,
+  resolveHistoryMode,
 } from "../lib/core.js";
 
 let passed = 0;
@@ -292,6 +295,43 @@ test("HTTP 错误体 / 非 JSON / 空回复都被识别", () => {
   assert.equal(parseCompletion(500, '{"error":{"message":"boom"}}', { error: { message: "boom" } }).ok, false);
   assert.match(parseCompletion(200, "<html>bad gateway</html>", undefined).error, /非 JSON/);
   assert.match(parseCompletion(200, "{}", { choices: [{ message: { content: "" } }] }).error, /空回复/);
+});
+
+console.log("远端会话");
+
+test("remoteSessionIdFor：同 threadId 稳定、格式安全、不同 thread 不同 id", () => {
+  const a = remoteSessionIdFor("sess-1::reviewer");
+  const b = remoteSessionIdFor("sess-1::reviewer");
+  const c = remoteSessionIdFor("sess-2::reviewer");
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  assert.match(a, /^dsh-[0-9a-f]{16}$/);
+});
+
+test("freshRemoteSessionId 每次都不同且格式安全", () => {
+  const a = freshRemoteSessionId();
+  const b = freshRemoteSessionId();
+  assert.notEqual(a, b);
+  assert.match(a, /^dsh-[0-9a-f]{16}$/);
+});
+
+test("historyMode 默认：有 sessionHeader 用 session，否则 full", () => {
+  const [withHeader] = normalizeAgents([{ id: "a", endpoint: "http://h/v1", model: "m", sessionHeader: "X-Hermes-Session-Id" }]);
+  assert.equal(resolveHistoryMode(withHeader), "session");
+  const [plain] = normalizeAgents([{ id: "b", endpoint: "http://h/v1", model: "m" }]);
+  assert.equal(resolveHistoryMode(plain), "full");
+  const [forced] = normalizeAgents([{ id: "c", endpoint: "http://h/v1", model: "m", sessionHeader: "X-S", historyMode: "full" }]);
+  assert.equal(resolveHistoryMode(forced), "full");
+});
+
+test("sessionHeader 出现在对外视图里，buildRequest 会带上会话头", () => {
+  const agents = normalizeAgents([{ id: "a", endpoint: "http://h/v1", model: "m", sessionHeader: "X-Hermes-Session-Id" }]);
+  const view = publicConfig({ agents });
+  assert.equal(view.agents[0].sessionHeader, "X-Hermes-Session-Id");
+  const req = buildRequest(agents[0], [{ role: "user", content: "hi" }], "dsh-abc");
+  assert.equal(req.headers["X-Hermes-Session-Id"], "dsh-abc");
+  const noSid = buildRequest(agents[0], [], undefined);
+  assert.equal(noSid.headers["X-Hermes-Session-Id"], undefined);
 });
 
 console.log("线程");

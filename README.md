@@ -6,6 +6,11 @@ DeepSeek Harness 插件：**给主会话配一位（或多位）外部协作 age
 
 主会话知道它们存在（系统提示词里有一份名单 + 使用规则），所以当你说「**请另外找一个 agent 帮忙 review / 评审 / 核查 / 测试 / 讨论**」时，它会主动挑一个最合适的、把上下文整理成自包含的 brief 发过去；拿不准时先调 `other_agents_list` 看名单。
 
+## 更新记录
+
+- **v0.1.1**（2026-11-26）：修复「每次调用远端都新开一个会话」。新增 `sessionHeader` + `historyMode`：把 DSH 的 threadId 派生成稳定 id 经请求头回传，远端复用同一会话；`session` 模式只发新消息、历史留在远端。远端不支持时会自动退回无状态模式。实测 Hermes Agent 0.21.0 的 `X-Hermes-Session-Id` 可用。
+- **v0.1.0**：首个版本（两个工具、挑人、提示词注入、设置页、附件、续聊）。
+
 ## 工具
 
 | 工具 | 用途 |
@@ -70,7 +75,13 @@ pnpm add file:/绝对路径/dsh-other-agents
 | `timeoutMs` | 单次调用兜底超时，默认 900000（15 分钟）。 |
 | `agents[]` | agent 档案，见下。 |
 
-每个 agent：`id`、`displayName`、`endpoint`（OpenAI 兼容 base URL，如 `http://10.0.1.6:8642/v1`）、`apiKey` 或 `apiKeyEnv`、`model`、`apiPath`（默认 `/chat/completions`）、`description`（**写清楚它擅长什么 —— 主模型就是按这段描述挑人**）、`tags`、`modes`、`timeoutMs`（0 = 继承全局）、`systemPrompt`（可选，作为 system 消息前缀）、`enabled`。
+**跨轮会话连续性（重要）**：每个 agent 可以带 `sessionHeader` + `historyMode` 两个字段，让远端把多轮调用当成**同一个会话**，而不是每次新开：
+
+- `sessionHeader`：远端用来识别会话的请求头名（例如 Hermes Agent 的 `X-Hermes-Session-Id`）。插件会把 DSH 的 `threadId` 派生成稳定的 `dsh-xxxxxxxxxxxxxxxx` 回传，因此**插件重启后同一个 threadId 仍能接上同一个远端会话**。留空 = 无状态模式。
+- `historyMode`：`session` = 只发本轮新消息，历史由远端会话持有（更快、不重复累积）；`full` = 每轮重发本地历史；留空 = 自动（有 `sessionHeader` 用 session，否则 full）。
+- 远端不认这个头（404 / 400 提到 session）时，插件会自动退回无状态模式并重发本地历史，不会把一次调用变成失败。
+
+每个 agent：`id`、`displayName`、`endpoint`（OpenAI 兼容 base URL，如 `http://10.0.1.6:8642/v1`）、`apiKey` 或 `apiKeyEnv`、`model`、`apiPath`（默认 `/chat/completions`）、`description`（**写清楚它擅长什么 —— 主模型就是按这段描述挑人**）、`tags`、`modes`、`timeoutMs`（0 = 继承全局）、`sessionHeader`、`historyMode`、`systemPrompt`（可选，作为 system 消息前缀）、`enabled`。
 
 **填 key 的三种方式**（仓库里的出厂配置故意留空）：
 
@@ -96,7 +107,10 @@ pnpm add file:/绝对路径/dsh-other-agents
 - **确实有远端工具**：让它跑 `hostname/whoami/uname/ip`，它给出了自己主机的真实输出；再让它 `curl` 本机探针地址，我们抓到了来自它 IP 的真实 HTTP 请求，回传的随机 nonce 完全一致。它还会自报工具调用入参。
 - **延迟**：简单问答约 57–90 秒；多工具、长上下文的重活可能十几分钟。所以 `timeoutMs` 默认给得很宽，别在超时前重复发起同一请求。
 - **失败形态**：它上游模型不可用时仍然返回 HTTP 200，把错误塞进正文并给 `finish_reason: "error"` / `hermes.failed: true`。插件会把这种响应当**失败**处理（`ok:false`），不会当成结论。
-- **不共享会话**：它看不到本会话历史；多轮靠插件把 `threadId` 里的消息一起发过去（插件内存保存最近若干轮，2 小时过期，进程重启即丢）。
+- **会话连续性（已实测）**：Hermes Agent 0.21.0 支持用请求头 `X-Hermes-Session-Id` 绑定会话，且允许客户端指定 id：
+  同一个 id 的第二次调用**不重发历史**也能答出上一轮的内容（实测把 `QX-7` 记在会话里 → 换 id 问就答「不知道」，换回原 id 就问出来了，说明是按会话隔离而不是靠长期记忆）。
+  因此默认档案配了 `sessionHeader: X-Hermes-Session-Id` + `historyMode: session`：远端每轮收到的都是「同一个会话里的下一条消息」，它的会话历史、工具调用记录和工作上下文都能延续。
+  注意它另有独立的**长期 memory 工具**（跨会话），那是另一层，不受 `sessionHeader` 影响。
 
 ## 安全与边界
 

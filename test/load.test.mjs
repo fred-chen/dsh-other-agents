@@ -348,6 +348,100 @@ async function main() {
     modelsStub.server.close();
   });
 
+  console.log("远端会话（session header）");
+
+  const SESSION_BODY = { choices: [{ message: { content: "session-ok" }, finish_reason: "stop" }] };
+  const sessionStub = await startStub((req, res) => sendJson(res, 200, SESSION_BODY));
+  const sessionConfig = clone(PLUGIN_CONFIG);
+  sessionConfig.agents[0].endpoint = `http://127.0.0.1:${sessionStub.port}/v1`;
+  sessionConfig.agents[0].sessionHeader = "X-Hermes-Session-Id";
+  sessionConfig.agents[0].historyMode = "session";
+  const sh = makeHost(sessionConfig);
+  apply(sh.ctx, sh.config);
+  const consult = sh.tools.get("other_agents_consult");
+  const headerKey = "x-hermes-session-id";
+
+  let sessionThread = "";
+  let firstSessionId = "";
+  await test("session 模式：首轮带稳定会话头，只发本轮新消息", async () => {
+    const value = await consult.execute({ question: "第一问" }, exec);
+    assert.equal(value.ok, true, value.error);
+    assert.match(value.remoteSessionId, /^dsh-[0-9a-f]{16}$/);
+    assert.equal(value.historyMessages, 0);
+    const sent = sessionStub.requests.at(-1);
+    assert.equal(sent.headers[headerKey], value.remoteSessionId);
+    assert.equal(sent.body.messages.length, 1);
+    sessionThread = value.threadId;
+    firstSessionId = value.remoteSessionId;
+  });
+
+  await test("session 模式：同一个 threadId 续聊沿用同一远端会话，不重发历史", async () => {
+    const value = await consult.execute({ threadId: sessionThread, question: "第二问" }, exec);
+    assert.equal(value.ok, true, value.error);
+    assert.equal(value.remoteSessionId, firstSessionId);
+    assert.equal(value.historyMessages, 0);
+    const sent = sessionStub.requests.at(-1);
+    assert.equal(sent.headers[headerKey], firstSessionId);
+    assert.equal(sent.body.messages.length, 1);
+  });
+
+  await test("newThread 会开一个新的远端会话（不可与旧会话续上）", async () => {
+    const value = await consult.execute({ threadId: sessionThread, newThread: true, question: "重开" }, exec);
+    assert.equal(value.ok, true, value.error);
+    assert.notEqual(value.remoteSessionId, firstSessionId);
+    assert.equal(sessionStub.requests.at(-1).headers[headerKey], value.remoteSessionId);
+  });
+
+  await test("远端拒绝会话头时：退回无状态并重发本地历史", async () => {
+    const strictStub = await startStub((req, res) => {
+      if (req.headers[headerKey]) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "unknown session" } }));
+        return;
+      }
+      sendJson(res, 200, { choices: [{ message: { content: "fallback-ok" } }, ], finish_reason: "stop" });
+    });
+    sh.config.agents[0].endpoint = `http://127.0.0.1:${strictStub.port}/v1`;
+    const value = await consult.execute({ newThread: true, question: "退回测试" }, exec);
+    assert.equal(value.ok, true, value.error);
+    assert.equal(value.remoteSessionId, "");
+    assert.equal(strictStub.requests.length, 2, "应有一次带 header 的失败尝试 + 一次无 header 重试");
+    assert.ok(strictStub.requests[0].headers[headerKey], "第一次应尝试带会话头");
+    assert.equal(strictStub.requests[1].headers[headerKey], undefined);
+    strictStub.server.closeAllConnections?.();
+    strictStub.server.close();
+  });
+
+  await test("historyMode=full 的 agent 不发送会话头，每轮都重发历史", async () => {
+    const fullConfig = clone(PLUGIN_CONFIG);
+    const fullStub = await startStub((req, res) => sendJson(res, 200, SESSION_BODY));
+    fullConfig.agents[0].endpoint = `http://127.0.0.1:${fullStub.port}/v1`;
+    fullConfig.agents[0].sessionHeader = "X-Hermes-Session-Id";
+    fullConfig.agents[0].historyMode = "full";
+    const fh = makeHost(fullConfig);
+    apply(fh.ctx, fh.config);
+    const tool = fh.tools.get("other_agents_consult");
+    const v1 = await tool.execute({ question: "一问" }, exec);
+    assert.equal(v1.ok, true, v1.error);
+    assert.equal(v1.remoteSessionId, "");
+    const v2 = await tool.execute({ threadId: v1.threadId, question: "二问" }, exec);
+    assert.equal(v2.ok, true, v2.error);
+    const sent = fullStub.requests.at(-1);
+    assert.equal(sent.headers[headerKey], undefined);
+    assert.equal(sent.body.messages.length, 3);
+    assert.equal(v2.historyMessages, 2);
+    fullStub.server.closeAllConnections?.();
+    fullStub.server.close();
+  });
+
+  // 关闭 main 作用域里新建的 stub，否则 node 进程会挂在 listen handle 上不退出
+  try {
+    sessionStub.server.closeAllConnections?.();
+    sessionStub.server.close();
+  } catch {
+    // ignore
+  }
+
   console.log(`\n通过 ${passed} 项`);
 }
 
