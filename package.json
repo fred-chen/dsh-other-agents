@@ -1,0 +1,87 @@
+{
+  "name": "dsh-other-agents",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness 外部协作 agent 插件：为多个自带工具的远端 agent 定义端点、key 与擅长领域；主会话按上下文挑最合适的一个做 code review、设计评审、实现核查、另一视角测试或纯讨论，并把结论回收到主会话。",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./core": "./lib/core.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/core.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "agent",
+    "review",
+    "second-opinion",
+    "code-review",
+    "testing"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-settings": "^0.1.7-rc.1 || ^0.2.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.1.7-rc.1 || ^0.2.0-rc.1",
+    "@deepseek-ai/schemastery": "^3.18.4",
+    "react": "^18.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-settings": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    },
+    "engines": {
+      "dsh": ">=0.1.7-rc.1"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-tool"
+      ],
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "test": "node test/core.test.mjs && node test/load.test.mjs"
+  },
+  "author": "fred-chen",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fred-chen/dsh-other-agents.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fred-chen/dsh-other-agents/issues"
+  },
+  "homepage": "https://github.com/fred-chen/dsh-other-agents#readme"
+}
