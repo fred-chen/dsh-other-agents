@@ -8,6 +8,7 @@ DeepSeek Harness 插件：**给主会话配一位（或多位）外部协作 age
 
 ## 更新记录
 
+- **v0.1.3**（2026-11-26）：新增**实时日志**。每次 consult 把连接状态、远端增量正文、keepalive、远端工具进度、结束状态追加到 `~/.dsh/other-agents/live.log`，另开终端 `tail -f` 就能实时看到远端在写什么；工具结果里会带日志路径。
 - **v0.1.2**（2026-11-26）：修复「远端跑得久就被 300s 掐断」。根因是 Node/undici 的 `fetch` 自带 300s `headersTimeout`/`bodyTimeout`：非流式请求要等远端整段生成完才返回响应头，一旦超过 300s 就报 `fetch failed`（`UND_ERR_HEADERS_TIMEOUT`），插件自己的 900s 预算根本没机会生效。现在改为 **SSE 流式 + node:http 直连**（不再走 undici 默认超时），远端长任务每 ~30s 的 `: keepalive` 会持续保活；整体超时只由插件配置的 `timeoutMs` 决定。
 - **v0.1.1**（2026-11-26）：修复「每次调用远端都新开一个会话」。新增 `sessionHeader` + `historyMode`：把 DSH 的 threadId 派生成稳定 id 经请求头回传，远端复用同一会话；`session` 模式只发新消息、历史留在远端。远端不支持时会自动退回无状态模式。实测 Hermes Agent 0.21.0 的 `X-Hermes-Session-Id` 可用。
 - **v0.1.0**：首个版本（两个工具、挑人、提示词注入、设置页、附件、续聊）。
@@ -100,6 +101,34 @@ pnpm add file:/绝对路径/dsh-other-agents
 - 「跟外部 agent 讨论一下这个取舍，我需要一个不同意见。」
 
 主会话会：`other_agents_list`（挑人）→ `other_agents_consult`（带 `files` 传工作区文件，mode 选对）→ 自己复核关键结论后再采纳 → 需要追问时带同一个 `threadId` 继续。
+
+## 实时观察远端在写什么（v0.1.3）
+
+DSH 的工具接口是请求/响应式的，没有进度通道，所以远端吐字不会出现在聊天流里。要看实时过程，用日志：
+
+```bash
+tail -f ~/.dsh/other-agents/live.log
+```
+
+每次调用的格式（事件行 + 正文原样混排）：
+
+```
+[T+0.0s][reviewer/3f9a1c2b] ── consult 开始 · http://10.0.1.6:8642/v1 · 2026/11/26 14:03:11
+[T+0.0s][reviewer/3f9a1c2b] brief: 评审这份设计…（截断成一行）
+[T+0.0s][reviewer/3f9a1c2b] 模式 design-review · 会话 session(dsh-1a2b3c4d5e6f7a8b) · 本地历史 2 条 · 上下文 18342 字
+[T+0.0s][reviewer/3f9a1c2b] → 请求（SSE，会话 dsh-1a2b3c4d5e6f7a8b）
+[T+20.5s][reviewer/3f9a1c2b] ── 远端开始输出（正文如下，原样）
+这份设计的风险主要集中在…
+[T+50.1s][reviewer/3f9a1c2b] keepalive ×1
+[T+80.2s][reviewer/3f9a1c2b] 远端工具进度 #1 (hermes.tool.progress)
+…正文继续…
+[T+348.5s][reviewer/3f9a1c2b] 完成 · HTTP 200 · 流式=true · 正文 5210 字 · tokens=26383 · 保活 10 次
+[T+348.5s][reviewer/3f9a1c2b] 结束 · ok · 348.5s
+```
+
+- 所有调用共用同一个文件（行首带 `agent/线程后缀`，多线程也能分辨）；文件超过 8MB 时下次调用会清空重来。
+- 配置项：`liveLog`（默认 true）、`liveLogPath`（默认空 = `~/.dsh/other-agents/live.log`）。
+- 工具结果里新增 `liveLog` 字段，显示成 `~/.dsh/other-agents/live.log`。
 
 ## 为什么会 300s 超时（v0.1.2 修掉的坑）
 

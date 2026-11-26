@@ -3,7 +3,13 @@
 // 用本地 stub HTTP server 代替远端 agent，验证请求形态、线程续聊、失败与取消、设置桥。
 import assert from "node:assert/strict";
 import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { apply, NS } from "../lib/index.js";
+
+const LIVE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "oa-load-live-"));
+const LIVE_LOG_FILE = path.join(LIVE_DIR, "live.log");
 
 const PLUGIN_CONFIG = {
   enabled: true,
@@ -11,6 +17,8 @@ const PLUGIN_CONFIG = {
   defaultAgentId: "reviewer",
   maxContextChars: 40000,
   timeoutMs: 30000,
+  liveLog: true,
+  liveLogPath: LIVE_LOG_FILE,
   agents: [
     {
       id: "reviewer",
@@ -434,8 +442,7 @@ async function main() {
     fullStub.server.close();
   });
 
-  await test("SSE 流式：工具把增量拼成完整回答，并记录 keepalive", async () => {
-    const sseStub = await startStub((req, res) => {
+  const sseStub = await startStub((req, res) => {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write('data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}\n\n');
       res.write(": keepalive\n\n");
@@ -444,6 +451,8 @@ async function main() {
       res.write("data: [DONE]\n\n");
       res.end();
     });
+
+  await test("SSE 流式：工具把增量拼成完整回答，并记录 keepalive", async () => {
     const sseConfig = clone(PLUGIN_CONFIG);
     sseConfig.agents[0].endpoint = `http://127.0.0.1:${sseStub.port}/v1`;
     const hs = makeHost(sseConfig);
@@ -455,8 +464,22 @@ async function main() {
     assert.ok(value.keepalives >= 1, `keepalives=${value.keepalives}`);
     assert.deepEqual(value.usage, { input: 9, output: 3, total: 12 });
     assert.equal(sseStub.requests.at(-1).body.stream, true);
-    sseStub.server.closeAllConnections?.();
-    sseStub.server.close();
+  });
+
+  await test("实时日志：调用过程与正文被写进 liveLog 指向的文件", async () => {
+    fs.writeFileSync(LIVE_LOG_FILE, "");
+    const cfg = clone(PLUGIN_CONFIG);
+    cfg.agents[0].endpoint = `http://127.0.0.1:${sseStub.port}/v1`;
+    const hs = makeHost(cfg);
+    apply(hs.ctx, hs.config);
+    const value = await hs.tools.get("other_agents_consult").execute({ question: "log me" }, exec);
+    assert.equal(value.ok, true, value.error);
+    assert.match(value.liveLog, /live\.log$/, `liveLog=${value.liveLog}`);
+    const text = fs.readFileSync(LIVE_LOG_FILE, "utf8");
+    assert.match(text, /── consult 开始/);
+    assert.match(text, /→ 请求（SSE）/);
+    assert.match(text, /流式答案/);
+    assert.match(text, /结束 · ok/);
   });
 
   await test("远端拒绝 stream:true 时退回非流式重试一次", async () => {
@@ -483,11 +506,13 @@ async function main() {
   });
 
   // 关闭 main 作用域里新建的 stub，否则 node 进程会挂在 listen handle 上不退出
-  try {
-    sessionStub.server.closeAllConnections?.();
-    sessionStub.server.close();
-  } catch {
-    // ignore
+  for (const stub of [sessionStub, sseStub]) {
+    try {
+      stub.server.closeAllConnections?.();
+      stub.server.close();
+    } catch {
+      // ignore
+    }
   }
 
   console.log(`\n通过 ${passed} 项`);
