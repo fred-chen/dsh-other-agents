@@ -343,6 +343,10 @@ test("appendThread 只保留最近若干条", () => {
   assert.equal(history.at(-1).role, "assistant");
 });
 
+test("默认 timeoutMs 是 1800s（30 分钟）", () => {
+  assert.equal(normalizeConfig({}).timeoutMs, 1800000);
+});
+
 test("cleanString 裁掉非字符串", () => {
   assert.equal(cleanString(123), "");
   assert.equal(cleanString("  x  "), "x");

@@ -8,6 +8,7 @@ DeepSeek Harness 插件：**给主会话配一位（或多位）外部协作 age
 
 ## 更新记录
 
+- **v0.1.4**（2026-11-26）：默认 `timeoutMs` 从 900s 提到 **1800s（30 分钟）**，给"跑很久也完不成"的远端任务更多余量；工具向宿主声明的预算随之变成 1860s。单个 agent 仍可用 `timeoutMs` 覆盖。
 - **v0.1.3**（2026-11-26）：新增**实时日志**。每次 consult 把连接状态、远端增量正文、keepalive、远端工具进度、结束状态追加到 `~/.dsh/other-agents/live.log`，另开终端 `tail -f` 就能实时看到远端在写什么；工具结果里会带日志路径。
 - **v0.1.2**（2026-11-26）：修复「远端跑得久就被 300s 掐断」。根因是 Node/undici 的 `fetch` 自带 300s `headersTimeout`/`bodyTimeout`：非流式请求要等远端整段生成完才返回响应头，一旦超过 300s 就报 `fetch failed`（`UND_ERR_HEADERS_TIMEOUT`），插件自己的 900s 预算根本没机会生效。现在改为 **SSE 流式 + node:http 直连**（不再走 undici 默认超时），远端长任务每 ~30s 的 `: keepalive` 会持续保活；整体超时只由插件配置的 `timeoutMs` 决定。
 - **v0.1.1**（2026-11-26）：修复「每次调用远端都新开一个会话」。新增 `sessionHeader` + `historyMode`：把 DSH 的 threadId 派生成稳定 id 经请求头回传，远端复用同一会话；`session` 模式只发新消息、历史留在远端。远端不支持时会自动退回无状态模式。实测 Hermes Agent 0.21.0 的 `X-Hermes-Session-Id` 可用。
@@ -74,7 +75,7 @@ pnpm add file:/绝对路径/dsh-other-agents
 | `guidanceMode` | `off`（不注入提示词）/ `compact`（名单 + 规则）/ `detailed`（再加协作说明）。 |
 | `defaultAgentId` | 没有匹配信号时用谁。 |
 | `maxContextChars` | 单次请求可携带的上下文预算（问题 + context + 附件），超出会截断并注明。默认 120000。 |
-| `timeoutMs` | 单次调用兜底超时，默认 900000（15 分钟）。这是**唯一**的截止时间（不再有底层 300s 默认超时）。 |
+| `timeoutMs` | 单次调用兜底超时，默认 1800000（30 分钟）。这是**唯一**的截止时间（不再有底层 300s 默认超时）。 |
 | `agents[]` | agent 档案，见下。 |
 
 **跨轮会话连续性（重要）**：每个 agent 可以带 `sessionHeader` + `historyMode` 两个字段，让远端把多轮调用当成**同一个会话**，而不是每次新开：
@@ -136,7 +137,7 @@ tail -f ~/.dsh/other-agents/live.log
 
 根因有两层：
 
-1. 旧实现用全局 `fetch`（Node 的 undici）发**非流式**请求。undici 自带 `headersTimeout = 300s` / `bodyTimeout = 300s`，而远端要等整段生成结束才返回响应头 —— 所以只要这一轮超过 300s，底层就抛 `HeadersTimeoutError`，与插件自己配的 `timeoutMs`（900s）无关。
+1. 旧实现用全局 `fetch`（Node 的 undici）发**非流式**请求。undici 自带 `headersTimeout = 300s` / `bodyTimeout = 300s`，而远端要等整段生成结束才返回响应头 —— 所以只要这一轮超过 300s，底层就抛 `HeadersTimeoutError`，与插件自己配的 `timeoutMs` 无关。
    本地用「延迟 305s 再回头部」的服务器复现：`fetch FAILED after 301.1s: TypeError: fetch failed / cause: HeadersTimeoutError (UND_ERR_HEADERS_TIMEOUT)`，与故障日志里的 301.0–301.2s 完全对上。
 2. 远端其实是流式的（`/v1/chat/completions` 支持 `stream:true`）：**响应头 0.0s 就到**，长工具调用期间每 ~30s 发一条 `: keepalive`，还会发 `event: hermes.tool.progress`。这种连接天然不会「长时间无数据」。
 

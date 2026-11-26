@@ -37,7 +37,7 @@
         # 单次请求可携带的上下文总预算（问题 + context + 附件），超出截断并注明
         maxContextChars: 120000
         # 全局兜底超时（毫秒）。实测该 agent 简单问答约 60–90s，重活可能 10 分钟以上
-        timeoutMs: 900000
+        timeoutMs: 1800000
         agents:
           - id: reviewer
             displayName: Hermes 评审专家（10.0.1.6）

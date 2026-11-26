@@ -210,6 +210,15 @@ async function main() {
     }
   });
 
+  await test("未显式配置 timeoutMs 时，工具预算按 1800s 默认值声明（+60s 余量）", () => {
+    const bare = clone(PLUGIN_CONFIG);
+    delete bare.timeoutMs;
+    const h = makeHost(bare);
+    apply(h.ctx, h.config);
+    const def = h.tools.get("other_agents_consult");
+    assert.equal(def.timeoutMs, 1800_000 + 60_000, `timeoutMs=${def.timeoutMs}`);
+  });
+
   await test("consult 工具声明了超时预算且转发取消信号", () => {
     const def = host.tools.get("other_agents_consult");
     assert.ok(def.timeoutMs >= PLUGIN_CONFIG.timeoutMs, `timeoutMs=${def.timeoutMs}`);
