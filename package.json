@@ -1,6 +1,6 @@
 {
   "name": "dsh-other-agents",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "DeepSeek Harness 外部协作 agent 插件：为多个自带工具的远端 agent 定义端点、key 与擅长领域；主会话按上下文挑最合适的一个做 code review、设计评审、实现核查、另一视角测试或纯讨论，并把结论回收到主会话。",
   "type": "module",
   "main": "lib/index.js",
@@ -13,6 +13,7 @@
   "files": [
     "lib/index.js",
     "lib/core.js",
+    "lib/http.js",
     "lib/client.js",
     "cordis.patch.yml",
     "README.md",
@@ -73,7 +74,7 @@
     }
   },
   "scripts": {
-    "test": "node test/core.test.mjs && node test/load.test.mjs"
+    "test": "node test/core.test.mjs && node test/http.test.mjs && node test/load.test.mjs"
   },
   "author": "fred-chen",
   "repository": {

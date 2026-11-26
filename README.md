@@ -8,6 +8,7 @@ DeepSeek Harness 插件：**给主会话配一位（或多位）外部协作 age
 
 ## 更新记录
 
+- **v0.1.2**（2026-11-26）：修复「远端跑得久就被 300s 掐断」。根因是 Node/undici 的 `fetch` 自带 300s `headersTimeout`/`bodyTimeout`：非流式请求要等远端整段生成完才返回响应头，一旦超过 300s 就报 `fetch failed`（`UND_ERR_HEADERS_TIMEOUT`），插件自己的 900s 预算根本没机会生效。现在改为 **SSE 流式 + node:http 直连**（不再走 undici 默认超时），远端长任务每 ~30s 的 `: keepalive` 会持续保活；整体超时只由插件配置的 `timeoutMs` 决定。
 - **v0.1.1**（2026-11-26）：修复「每次调用远端都新开一个会话」。新增 `sessionHeader` + `historyMode`：把 DSH 的 threadId 派生成稳定 id 经请求头回传，远端复用同一会话；`session` 模式只发新消息、历史留在远端。远端不支持时会自动退回无状态模式。实测 Hermes Agent 0.21.0 的 `X-Hermes-Session-Id` 可用。
 - **v0.1.0**：首个版本（两个工具、挑人、提示词注入、设置页、附件、续聊）。
 
@@ -72,7 +73,7 @@ pnpm add file:/绝对路径/dsh-other-agents
 | `guidanceMode` | `off`（不注入提示词）/ `compact`（名单 + 规则）/ `detailed`（再加协作说明）。 |
 | `defaultAgentId` | 没有匹配信号时用谁。 |
 | `maxContextChars` | 单次请求可携带的上下文预算（问题 + context + 附件），超出会截断并注明。默认 120000。 |
-| `timeoutMs` | 单次调用兜底超时，默认 900000（15 分钟）。 |
+| `timeoutMs` | 单次调用兜底超时，默认 900000（15 分钟）。这是**唯一**的截止时间（不再有底层 300s 默认超时）。 |
 | `agents[]` | agent 档案，见下。 |
 
 **跨轮会话连续性（重要）**：每个 agent 可以带 `sessionHeader` + `historyMode` 两个字段，让远端把多轮调用当成**同一个会话**，而不是每次新开：
@@ -81,7 +82,7 @@ pnpm add file:/绝对路径/dsh-other-agents
 - `historyMode`：`session` = 只发本轮新消息，历史由远端会话持有（更快、不重复累积）；`full` = 每轮重发本地历史；留空 = 自动（有 `sessionHeader` 用 session，否则 full）。
 - 远端不认这个头（404 / 400 提到 session）时，插件会自动退回无状态模式并重发本地历史，不会把一次调用变成失败。
 
-每个 agent：`id`、`displayName`、`endpoint`（OpenAI 兼容 base URL，如 `http://10.0.1.6:8642/v1`）、`apiKey` 或 `apiKeyEnv`、`model`、`apiPath`（默认 `/chat/completions`）、`description`（**写清楚它擅长什么 —— 主模型就是按这段描述挑人**）、`tags`、`modes`、`timeoutMs`（0 = 继承全局）、`sessionHeader`、`historyMode`、`systemPrompt`（可选，作为 system 消息前缀）、`enabled`。
+每个 agent：`id`、`displayName`、`endpoint`（OpenAI 兼容 base URL，如 `http://10.0.1.6:8642/v1`）、`apiKey` 或 `apiKeyEnv`、`model`、`apiPath`（默认 `/chat/completions`）、`description`（**写清楚它擅长什么 —— 主模型就是按这段描述挑人**）、`tags`、`modes`、`timeoutMs`（0 = 继承全局）、`sessionHeader`、`historyMode`、`streamMode`（auto/off）、`systemPrompt`（可选，作为 system 消息前缀）、`enabled`。
 
 **填 key 的三种方式**（仓库里的出厂配置故意留空）：
 
@@ -100,6 +101,19 @@ pnpm add file:/绝对路径/dsh-other-agents
 
 主会话会：`other_agents_list`（挑人）→ `other_agents_consult`（带 `files` 传工作区文件，mode 选对）→ 自己复核关键结论后再采纳 → 需要追问时带同一个 `threadId` 继续。
 
+## 为什么会 300s 超时（v0.1.2 修掉的坑）
+
+现象：远端 agent 明明还在流式输出，主会话却在 **301 秒左右**报 `网络/连接失败：fetch failed`。
+
+根因有两层：
+
+1. 旧实现用全局 `fetch`（Node 的 undici）发**非流式**请求。undici 自带 `headersTimeout = 300s` / `bodyTimeout = 300s`，而远端要等整段生成结束才返回响应头 —— 所以只要这一轮超过 300s，底层就抛 `HeadersTimeoutError`，与插件自己配的 `timeoutMs`（900s）无关。
+   本地用「延迟 305s 再回头部」的服务器复现：`fetch FAILED after 301.1s: TypeError: fetch failed / cause: HeadersTimeoutError (UND_ERR_HEADERS_TIMEOUT)`，与故障日志里的 301.0–301.2s 完全对上。
+2. 远端其实是流式的（`/v1/chat/completions` 支持 `stream:true`）：**响应头 0.0s 就到**，长工具调用期间每 ~30s 发一条 `: keepalive`，还会发 `event: hermes.tool.progress`。这种连接天然不会「长时间无数据」。
+
+修复：**改用 SSE 流式读取 + 直接走 `node:http`/`node:https`**（不经过 undici 的默认超时）。实测一个 `sleep 330` 的长任务：全程 384s，keepalive 每 30s 一条，最终正常返回；插件侧只受 `timeoutMs` 约束。
+`streamMode: off` 可退回一次性响应（此时仍用 node:http，所以也不会再撞 300s；但若远端在生成期间完全静默，只能等整体超时）。
+
 ## 默认 agent 的实测特性
 
 默认档案指向 `http://10.0.1.6:8642/v1`（model `reviewer`，Hermes Agent 0.21.0）。实测结论：
@@ -107,6 +121,7 @@ pnpm add file:/绝对路径/dsh-other-agents
 - **确实有远端工具**：让它跑 `hostname/whoami/uname/ip`，它给出了自己主机的真实输出；再让它 `curl` 本机探针地址，我们抓到了来自它 IP 的真实 HTTP 请求，回传的随机 nonce 完全一致。它还会自报工具调用入参。
 - **延迟**：简单问答约 57–90 秒；多工具、长上下文的重活可能十几分钟。所以 `timeoutMs` 默认给得很宽，别在超时前重复发起同一请求。
 - **失败形态**：它上游模型不可用时仍然返回 HTTP 200，把错误塞进正文并给 `finish_reason: "error"` / `hermes.failed: true`。插件会把这种响应当**失败**处理（`ok:false`），不会当成结论。
+- **长任务（已实测）**：用 `sleep 330` 制造 >300s 的一轮，远端每 ~30s 推 `: keepalive`，插件在 384s 时正常拿到结果（旧版会在 301s 报 `fetch failed`）。
 - **会话连续性（已实测）**：Hermes Agent 0.21.0 支持用请求头 `X-Hermes-Session-Id` 绑定会话，且允许客户端指定 id：
   同一个 id 的第二次调用**不重发历史**也能答出上一轮的内容（实测把 `QX-7` 记在会话里 → 换 id 问就答「不知道」，换回原 id 就问出来了，说明是按会话隔离而不是靠长期记忆）。
   因此默认档案配了 `sessionHeader: X-Hermes-Session-Id` + `historyMode: session`：远端每轮收到的都是「同一个会话里的下一条消息」，它的会话历史、工具调用记录和工作上下文都能延续。

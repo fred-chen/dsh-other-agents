@@ -230,7 +230,7 @@ async function main() {
     const sent = stub.requests[0];
     assert.equal(sent.url, "/v1/chat/completions");
     assert.equal(sent.body.model, "reviewer");
-    assert.equal(sent.body.stream, false);
+    assert.equal(sent.body.stream, true, "默认 auto 应请求 SSE");
     assert.equal(sent.headers.authorization, "Bearer hermes-secret-value-123456");
     assert.equal(sent.body.messages.length, 1);
     assert.match(sent.body.messages[0].content, /严格的 code review/);
@@ -432,6 +432,54 @@ async function main() {
     assert.equal(v2.historyMessages, 2);
     fullStub.server.closeAllConnections?.();
     fullStub.server.close();
+  });
+
+  await test("SSE 流式：工具把增量拼成完整回答，并记录 keepalive", async () => {
+    const sseStub = await startStub((req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write('data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":null}]}\n\n');
+      res.write(": keepalive\n\n");
+      res.write('data: {"choices":[{"delta":{"content":"流式"},"finish_reason":null}]}\n\n');
+      res.write('data: {"choices":[{"delta":{"content":"答案"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3,"total_tokens":12}}\n\n');
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    const sseConfig = clone(PLUGIN_CONFIG);
+    sseConfig.agents[0].endpoint = `http://127.0.0.1:${sseStub.port}/v1`;
+    const hs = makeHost(sseConfig);
+    apply(hs.ctx, hs.config);
+    const value = await hs.tools.get("other_agents_consult").execute({ question: "ssr" }, exec);
+    assert.equal(value.ok, true, value.error);
+    assert.equal(value.answer, "流式答案");
+    assert.equal(value.streamed, true);
+    assert.ok(value.keepalives >= 1, `keepalives=${value.keepalives}`);
+    assert.deepEqual(value.usage, { input: 9, output: 3, total: 12 });
+    assert.equal(sseStub.requests.at(-1).body.stream, true);
+    sseStub.server.closeAllConnections?.();
+    sseStub.server.close();
+  });
+
+  await test("远端拒绝 stream:true 时退回非流式重试一次", async () => {
+    const strict = await startStub((req, res, body) => {
+      if (body && body.stream === true) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "stream is not supported" } }));
+        return;
+      }
+      sendJson(res, 200, { choices: [{ message: { content: "非流式回复" }, finish_reason: "stop" }] });
+    });
+    const c = clone(PLUGIN_CONFIG);
+    c.agents[0].endpoint = `http://127.0.0.1:${strict.port}/v1`;
+    const hs = makeHost(c);
+    apply(hs.ctx, hs.config);
+    const value = await hs.tools.get("other_agents_consult").execute({ question: "s" }, exec);
+    assert.equal(value.ok, true, value.error);
+    assert.equal(value.answer, "非流式回复");
+    assert.equal(strict.requests.length, 2, "应有一次 stream 失败 + 一次非流式重试");
+    assert.equal(strict.requests[0].body.stream, true);
+    assert.equal(strict.requests[1].body.stream, false);
+    strict.server.closeAllConnections?.();
+    strict.server.close();
   });
 
   // 关闭 main 作用域里新建的 stub，否则 node 进程会挂在 listen handle 上不退出

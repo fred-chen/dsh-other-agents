@@ -18,6 +18,7 @@
 #   timeoutMs    单次调用的超时；0 表示继承插件全局 timeoutMs
 #   sessionHeader 远端识别会话的请求头名（如 X-Hermes-Session-Id）；留空=无状态模式
 #   historyMode  session（只发新消息，历史由远端会话持有）/ full（每轮重发本地历史）/ 留空=自动
+#   streamMode   auto（默认，SSE 流式）/ off（一次性响应）
 #   enabled      false 可以不删除地停用
 #
 # ⚠ apiKey 是明文，且本文件会随插件一起发布：仓库里默认 apiKey 为空。
@@ -58,4 +59,6 @@
             # 留空 = 不绑定；historyMode: session = 只发新消息（历史在远端）/ full = 每轮重发历史
             sessionHeader: X-Hermes-Session-Id
             historyMode: session
+            # auto = SSE 流式（远端生成/跑工具期间持续推 keepalive，不会被 300s 掐断）
+            streamMode: auto
             enabled: true
